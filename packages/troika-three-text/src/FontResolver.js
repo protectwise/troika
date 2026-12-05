@@ -13,7 +13,7 @@ import { defineWorkerModule } from "troika-worker-utils";
  * @property {UserStyles} [styleRanges]
  * @property {'normal'|'italic'} [style]
  * @property {'normal'|'bold'|number} [style]
- * @property {string} [unicodeFontsURL]
+ * @property {string|false} [unicodeFontsURL]
  */
 
 /**
@@ -158,6 +158,8 @@ export function createFontResolver(fontParser, unicodeFontResolverClient) {
       .filter(def => !def.lang || def.lang.test(lang))
       // switch order for easier iteration
       .reverse()
+    const textFont = userFonts.find(f => f.label === 'default')
+    const defaultFont = textFont || userFonts[0]
     if (userFonts.length) {
       const UNKNOWN = 0
       const RESOLVED = 1
@@ -221,8 +223,7 @@ export function createFontResolver(fontParser, unicodeFontResolverClient) {
                 } else {
                   // Check each character to see if this userFont supports it
                   charResolutions[i] = j;
-                  // Find default font
-                  const { src, unicodeRange } = userFonts.find(f => f.label === 'default') || userFonts[0] || {};
+                  const { src, unicodeRange } = defaultFont;
                   // Filter by optional explicit unicode ranges
                   if (src && (!unicodeRange || isCodeInRanges(codePoint, unicodeRange))) {
                     const fontObj = parsedFonts[src];
@@ -269,7 +270,24 @@ export function createFontResolver(fontParser, unicodeFontResolverClient) {
     }
 
     function resolveFallbacks() {
-      if (fallbackRanges.length) {
+      if (!fallbackRanges.length) {
+        allDone()
+      } else if (unicodeFontsURL === false) {
+        const missingGlyphFont = textFont || userFonts.find(f => f.label === 'system') || defaultFont
+        if (!missingGlyphFont || !missingGlyphFont.src) {
+          allDone(new Uint8Array(0))
+          return
+        }
+        // Use the configured font's .notdef glyph for uncovered characters.
+        loadFont(missingGlyphFont.src, fontObj => {
+          let fontIndex = fontIndices.get(fontObj)
+          if (typeof fontIndex !== 'number') {
+            fontIndex = fontResolutions.push(fontObj) - 1
+          }
+          fallbackRanges.forEach(([start, end]) => charResolutions.fill(fontIndex, start, end + 1))
+          allDone()
+        }, fail)
+      } else {
         // Combine all fallback substrings into a single string for querying
         const fallbackString = fallbackRanges.map(range => text.substring(range[0], range[1] + 1)).join('\n')
         unicodeFontResolverClient.getFontsForString(fallbackString, {
@@ -303,16 +321,14 @@ export function createFontResolver(fontParser, unicodeFontResolverClient) {
             })
           }
         }, fail);
-      } else {
-        allDone();
       }
     }
 
-    function allDone() {
+    function allDone(chars = charResolutions) {
       if (returned) return
       returned = true
       callback({
-        chars: charResolutions,
+        chars,
         fonts: fontResolutions
       })
     }

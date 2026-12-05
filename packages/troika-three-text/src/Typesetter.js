@@ -25,7 +25,7 @@
  * @property {AnchorXValue} [anchorX=0]
  * @property {AnchorYValue} [anchorY=0]
  * @property {boolean} [metricsOnly=false]
- * @property {string} [unicodeFontsURL]
+ * @property {string|false} [unicodeFontsURL]
  * @property {FontResolverResult} [preResolvedFonts]
  * @property {boolean} [includeCaretPositions=false]
  * @property {number} [chunkedBoundsSize=8192]
@@ -469,7 +469,10 @@ export function createTypesetter(resolveFonts, bidi) {
         glyphFontIndices = new Uint8Array(renderableGlyphCount)
         glyphPositions = new Float32Array(renderableGlyphCount * 2)
         glyphData = {}
-        visibleBounds = [INF, INF, -INF, -INF]
+        const missingLocalFonts = unicodeFontsURL === false && !preResolvedFonts && text.length > 0 && !runs.length
+        visibleBounds = missingLocalFonts
+          ? [anchorXOffset, anchorYOffset, anchorXOffset, anchorYOffset]
+          : [INF, INF, -INF, -INF]
         chunkedBounds = []
         if (includeCaretPositions) {
           caretPositions = new Float32Array(text.length * 4)
@@ -670,7 +673,7 @@ export function createTypesetter(resolveFonts, bidi) {
         })
 
         // Fill in remaining caret positions in case the final character was a ligature
-        if (caretPositions) {
+        if (caretPositions && prevCharIndex >= 0) {
           const ligCount = text.length - prevCharIndex;
           if (ligCount > 1) {
             fillLigatureCaretPositions(caretPositions, prevCharIndex, ligCount)
