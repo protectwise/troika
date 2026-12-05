@@ -29,10 +29,9 @@ function now() {
  * @param {String} config.defaultFontURL - The URL of the default font to use for text processing
  *                 requests, in case none is specified or the specifiede font fails to load or parse.
  *                 Defaults to "Roboto Regular" from Google Fonts.
- * @param {String} config.unicodeFontsURL - A custom location for the fallback unicode-font-resolver
- *                 data and font files, if you don't want to use the default CDN. See
- *                 https://github.com/lojjic/unicode-font-resolver for details. It can also be
- *                 configured per text instance, but this lets you do it once globally.
+ * @param {string|false} config.unicodeFontsURL - A custom location for the unicode-font-resolver
+ *                 data and font files, or false to disable Unicode fallback fonts. This can also
+ *                 be overridden per text instance. Defaults to the resolver's CDN.
  * @param {Number} config.sdfGlyphSize - The default size of each glyph's SDF (signed distance field)
  *                 texture used for rendering. Must be a power-of-two number, and applies to all fonts,
  *                 but note that this can also be overridden per call to `getTextRenderInfo()`.
@@ -146,7 +145,9 @@ function getTextRenderInfo(args, callback) {
   }
 
   args.sdfGlyphSize = args.sdfGlyphSize || CONFIG.sdfGlyphSize
-  args.unicodeFontsURL = args.unicodeFontsURL || CONFIG.unicodeFontsURL
+  if (args.unicodeFontsURL !== false) {
+    args.unicodeFontsURL = args.unicodeFontsURL || CONFIG.unicodeFontsURL
+  }
 
   // Handle styleRanges colors, fonts,
   // Consolidated logic into one args.styleRanges[] loop, for preformance

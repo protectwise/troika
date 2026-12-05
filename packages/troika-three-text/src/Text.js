@@ -65,6 +65,7 @@ const SYNCABLE_PROPS = [
   'direction',
   'textAlign',
   'textIndent',
+  'unicodeFontsURL',
   'whiteSpace',
   'anchorX',
   'anchorY',
@@ -145,7 +146,12 @@ class Text extends Mesh {
      */
     this.font = null //will use default from TextBuilder
 
-    this.unicodeFontsURL = null //defaults to CDN
+    /**
+     * @member {string|false|null} unicodeFontsURL
+     * A custom URL for Unicode fallback font data, or false to disable Unicode fallback fonts.
+     * Defaults to null, which inherits the text builder configuration.
+     */
+    this.unicodeFontsURL = null
 
     /**
      * @member {number} fontSize

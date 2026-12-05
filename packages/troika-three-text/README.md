@@ -341,9 +341,9 @@ An indentation applied to the first character of each _hard_ newline. Behaves li
 
 Default: `0`
 
-### `unicodeFontsUrl`
+### `unicodeFontsURL`
 
-A custom hosting location for [unicode-font-resolver](https://github.com/lojjic/unicode-font-resolver/) data index and font files, if you want to self-host them rather than using the default CDN. See [Unicode Fallback Fonts](#unicode-fallback-fonts) below for details.
+A custom hosting location for [unicode-font-resolver](https://github.com/lojjic/unicode-font-resolver/) data and font files, or `false` to disable Unicode fallback fonts. The default, `null`, inherits the setting from `configureTextBuilder`. See [Unicode Fallback Fonts](#unicode-fallback-fonts) below for details.
 
 ### `whiteSpace`
 
@@ -378,6 +378,14 @@ To self-host the files:
         unicodeFontsURL: 'https://my.host/unicode-fonts-data'
       })
       ```
+
+To disable Unicode fallback requests for one Text instance, set `text.unicodeFontsURL = false`.
+To disable them globally, call `configureTextBuilder({unicodeFontsURL: false})` before the first
+text layout request. An explicit URL on a Text instance overrides the global setting.
+
+Your configured font files are still loaded normally. For uncovered characters, the missing
+glyph (`.notdef`) comes from the Text's `font`, the global `defaultFontURL`, or a font used in
+`styleRanges`, in that order. If you supply no font, the layout contains no glyphs.
 
 ## Handling Asynchronous Updates
 
