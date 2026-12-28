@@ -122,7 +122,9 @@ function groupCaretsByRow(textRenderInfo) {
   let rows = _caretsByRowCache.get(textRenderInfo)
   if (!rows) {
     rows = []
-    const {caretPositions} = textRenderInfo
+    const {caretPositions, parameters} = textRenderInfo
+    // Match the Typesetter's UTF-16 offsets after newline normalization.
+    const text = parameters && parameters.text && parameters.text.replace(/\r\n/g, '\n')
     let curRow
 
     const visitCaret = (x, bottom, top, charIndex) => {
@@ -143,6 +145,8 @@ function groupCaretsByRow(textRenderInfo) {
 
     let i = 0
     for (; i < caretPositions.length; i += 4) {
+      // Keep ligature stops, but never place a caret inside a surrogate pair.
+      if (text && text.codePointAt(i / 4 - 1) > 0xffff) continue
       visitCaret(caretPositions[i], caretPositions[i + 2], caretPositions[i + 3], i / 4)
     }
     // Add one more caret after the final char
