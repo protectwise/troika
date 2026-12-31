@@ -312,17 +312,13 @@ export function createTypesetter(resolveFonts, bidi) {
           }
           metricsByFont.set(metricsCacheKey, fontData)
         }
-        const { fontSizeMult } = fontData
 
         const runText = text.slice(run.start, run.end + 1)
-        let prevGlyphX, prevGlyphObj
-        fontObj.forEachGlyph(runText, effectiveFontSize, letterSpacing, (glyphObj, glyphX, glyphY, charIndex) => {
+        const runWidth = fontObj.forEachGlyph(runText, effectiveFontSize, letterSpacing, (glyphObj, glyphX, glyphY, charIndex, glyphWidth, glyphChar) => {
           glyphX += prevRunEndX
           charIndex += run.start
-          prevGlyphX = glyphX
-          prevGlyphObj = glyphObj
-          const char = text.charAt(charIndex)
-          const glyphWidth = glyphObj.advanceWidth * fontSizeMult
+          // All glyphs of a syllable have the index of its first character, which says nothing about the glyph itself
+          const char = glyphChar === undefined ? text.charAt(charIndex) : glyphChar
           const curLineCount = currentLine.count
           let nextLine
 
@@ -339,26 +335,32 @@ export function createTypesetter(resolveFonts, bidi) {
           // If a non-whitespace character overflows the max width, we need to soft-wrap
           if (canWrap && hasMaxWidth && !glyphObj.isWhitespace && glyphX + glyphWidth + lineXOffset > maxWidth && curLineCount) {
             // If it's the first char after a whitespace, start a new line
-            if (currentLine.glyphAt(curLineCount - 1).glyphObj.canBreakAfter) {
+            const lastGlyph = currentLine.glyphAt(curLineCount - 1)
+            if (lastGlyph.glyphObj.canBreakAfter && lastGlyph.charIndex !== charIndex) {
               nextLine = new TextLine()
               lineXOffset = -glyphX
             } else {
+              let syllableStart = curLineCount
               // Back up looking for a whitespace character to wrap at
               for (let i = curLineCount; i--;) {
+                // Never break between the glyphs of a syllable
+                if (currentLine.glyphAt(i).charIndex === charIndex) {
+                  syllableStart = i
+                  continue
+                }
                 // If we got the start of the line there's no soft break point; make hard break if overflowWrap='break-word'
                 if (i === 0 && overflowWrap === 'break-word') {
-                  nextLine = new TextLine()
-                  lineXOffset = -glyphX
+                  if (syllableStart < curLineCount) {
+                    nextLine = splitLine(currentLine, syllableStart)
+                  } else {
+                    nextLine = new TextLine()
+                    lineXOffset = -glyphX
+                  }
                   break
                 }
-                // Found a soft break point; move all chars since it to a new line
-                else if (currentLine.glyphAt(i).glyphObj.canBreakAfter) {
-                  nextLine = currentLine.splitAt(i + 1)
-                  const adjustX = nextLine.glyphAt(0).x
-                  lineXOffset -= adjustX
-                  for (let j = nextLine.count; j--;) {
-                    nextLine.glyphAt(j).x -= adjustX
-                  }
+                // Found a soft break point; move all chars since it to a new line. A hyphen that carries a sign is not one.
+                else if (currentLine.glyphAt(i).glyphObj.canBreakAfter && currentLine.glyphAt(i + 1).charIndex !== currentLine.glyphAt(i).charIndex) {
+                  nextLine = splitLine(currentLine, i + 1)
                   break
                 }
               }
@@ -387,8 +389,19 @@ export function createTypesetter(resolveFonts, bidi) {
             lineXOffset = -(glyphX + glyphWidth + (letterSpacing * effectiveFontSize)) + textIndent
           }
         })
+        // Move all glyphs from an index to a new line
+        function splitLine(line, index) {
+          const newLine = line.splitAt(index)
+          const adjustX = newLine.glyphAt(0).x
+          lineXOffset -= adjustX
+          for (let j = newLine.count; j--;) {
+            newLine.glyphAt(j).x -= adjustX
+          }
+          return newLine
+        }
+
         // At the end of a run we must capture the x position as the starting point for the next run
-        prevRunEndX = prevGlyphX + prevGlyphObj.advanceWidth * fontSizeMult + letterSpacing * effectiveFontSize
+        prevRunEndX += runWidth
       })
 
       // Calculate width/height/baseline of each line (excluding trailing whitespace) and maximum block width
@@ -400,6 +413,12 @@ export function createTypesetter(resolveFonts, bidi) {
           // omit trailing whitespace from width calculation
           if (isTrailingWhitespace && !glyphInfo.glyphObj.isWhitespace) {
             line.width = glyphInfo.x + glyphInfo.width
+            // the last glyph of a syllable can be a mark that is placed further back
+            const {charIndex} = glyphInfo
+            for (let j = i; j-- && line.glyphAt(j).charIndex === charIndex;) {
+              line.width = Math.max(line.width, line.glyphAt(j).x + line.glyphAt(j).width)
+            }
+            line.glyphAt(i) // glyphInfo is shared, so point it to the current glyph again
             if (line.width > maxLineWidth) {
               maxLineWidth = line.width
             }
@@ -577,8 +596,17 @@ export function createTypesetter(resolveFonts, bidi) {
               // Add caret positions
               if (includeCaretPositions) {
                 const {charIndex, fontData} = glyphInfo
-                const caretLeft = glyphInfo.x + anchorXOffset
-                const caretRight = glyphInfo.x + glyphInfo.width + anchorXOffset
+                let caretLeft = glyphInfo.x + anchorXOffset
+                let caretRight = glyphInfo.x + glyphInfo.width + anchorXOffset
+                // Glyphs of the same syllable share their carets
+                if (charIndex === prevCharIndex) {
+                  const start = caretPositions[charIndex * 4]
+                  const end = caretPositions[charIndex * 4 + 1]
+                  // marks have no width and may hang over the edges
+                  const isMark = !glyphInfo.width
+                  caretLeft = isMark ? Math.min(start, end) : Math.min(start, end, caretLeft)
+                  caretRight = isMark ? Math.max(start, end) : Math.max(start, end, caretRight)
+                }
                 caretPositions[charIndex * 4] = rtl ? caretRight : caretLeft //start edge x
                 caretPositions[charIndex * 4 + 1] = rtl ? caretLeft : caretRight //end edge x
                 caretPositions[charIndex * 4 + 2] = line.baseline + fontData.caretBottom + anchorYOffset //common bottom y

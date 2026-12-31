@@ -5,6 +5,7 @@
 
 import typrFactory from '../libs/typr.factory.js'
 import woff2otfFactory from '../libs/woff2otf.factory.js'
+import indicShaperFactory from './IndicShaper.js'
 import { defineWorkerModule } from 'troika-worker-utils'
 
 /**
@@ -14,6 +15,8 @@ import { defineWorkerModule } from 'troika-worker-utils'
  * @property {number} xHeight
  * @property {(number) => boolean} supportsCodePoint
  * @property {(text:string, fontSize:number, letterSpacing:number, callback) => number} forEachGlyph
+ *           callback(glyphObj, x, y, charIndex, width, char): `char` is only set for glyphs of Indic scripts, whose `charIndex`
+ *           is that of the first character of their syllable. It is empty for glyphs that the font made from joiners only.
  * @property {number} lineGap
  * @property {number} capHeight
  * @property {number} unitsPerEm
@@ -26,7 +29,7 @@ import { defineWorkerModule } from 'troika-worker-utils'
 /**
  * @returns {FontParser}
  */
-function parserFactory(Typr, woff2otf) {
+function parserFactory(Typr, woff2otf, {INDIC_RUNS, createShaper}) {
   const cmdArgLengths = {
     M: 2,
     L: 2,
@@ -302,8 +305,9 @@ function parserFactory(Typr, woff2otf) {
   /**
    * @returns ParsedFont
    */
-  function wrapFontObj(typrFont) {
+  function wrapFontObj(typrFont, buffer) {
     const glyphMap = Object.create(null)
+    let shapeIndic
 
     const os2 = typrFont['OS/2']
     const hhea = typrFont.hhea
@@ -325,80 +329,138 @@ function parserFactory(Typr, woff2otf) {
         let penX = 0
         const fontScale = 1 / fontObj.unitsPerEm * fontSize
 
-        const glyphIds = stringToGlyphs(typrFont, text)
-        let charIndex = 0
-        const positions = calcGlyphPositions(typrFont, glyphIds)
-
-        glyphIds.forEach((glyphId, i) => {
-          // Typr returns a glyph index per string codepoint, with -1s in place of those that
-          // were omitted due to ligature substitution. So we can track original index in the
-          // string via simple increment, and skip everything else when seeing a -1.
-          if (glyphId !== -1) {
-            let glyphObj = glyphMap[glyphId]
-            if (!glyphObj) {
-              const {cmds, crds} = Typr.U.glyphToPath(typrFont, glyphId)
-
-              // Build path string
-              let path = ''
-              let crdsIdx = 0
-              for (let i = 0, len = cmds.length; i < len; i++) {
-                const numArgs = cmdArgLengths[cmds[i]]
-                path += cmds[i]
-                for (let j = 1; j <= numArgs; j++) {
-                  path += (j > 1 ? ',' : '') + crds[crdsIdx++]
-                }
-              }
-
-              // Find extents - Glyf gives this in metadata but not CFF, and Typr doesn't
-              // normalize the two, so it's simplest just to iterate ourselves.
-              let xMin, yMin, xMax, yMax
-              if (crds.length) {
-                xMin = yMin = Infinity
-                xMax = yMax = -Infinity
-                for (let i = 0, len = crds.length; i < len; i += 2) {
-                  let x = crds[i]
-                  let y = crds[i + 1]
-                  if (x < xMin) xMin = x
-                  if (y < yMin) yMin = y
-                  if (x > xMax) xMax = x
-                  if (y > yMax) yMax = y
-                }
-              } else {
-                xMin = xMax = yMin = yMax = 0
-              }
-
-              glyphObj = glyphMap[glyphId] = {
-                index: glyphId,
-                advanceWidth: typrFont.hmtx.aWidth[glyphId],
-                xMin,
-                yMin,
-                xMax,
-                yMax,
-                path,
-              }
-            }
-
-            callback.call(
-              null,
-              glyphObj,
-              penX + positions[i * 3] * fontScale,
-              positions[i * 3 + 1] * fontScale,
-              charIndex
-            )
-
-            penX += positions[i * 3 + 2] * fontScale
-            if (letterSpacing) {
-              penX += letterSpacing * fontSize
-            }
+        splitByShaper(text).forEach(({start, end, shaped}) => {
+          if (shaped) {
+            shaped.forEach(({id, char, charIndex, x, y, advance}, i) => {
+              // All glyphs of a syllable share a charIndex; keep them together when adding letterSpacing
+              const isLast = i === shaped.length - 1 || shaped[i + 1].charIndex !== charIndex
+              addGlyph(id, start + charIndex, x, y, advance, advance, isLast, char)
+            })
+            return
           }
-          charIndex += (text.codePointAt(charIndex) > 0xffff ? 2 : 1)
+          const runText = text.slice(start, end)
+          const glyphIds = stringToGlyphs(typrFont, runText)
+          let charIndex = 0
+          const positions = calcGlyphPositions(typrFont, glyphIds)
+
+          glyphIds.forEach((glyphId, i) => {
+            // Typr returns a glyph index per string codepoint, with -1s in place of those that
+            // were omitted due to ligature substitution. So we can track original index in the
+            // string via simple increment, and skip everything else when seeing a -1.
+            if (glyphId !== -1) {
+              addGlyph(
+                glyphId,
+                start + charIndex,
+                positions[i * 3],
+                positions[i * 3 + 1],
+                positions[i * 3 + 2],
+                typrFont.hmtx.aWidth[glyphId],
+                true
+              )
+            }
+            charIndex += (runText.codePointAt(charIndex) > 0xffff ? 2 : 1)
+          })
         })
 
         return penX
+
+        function addGlyph(glyphId, charIndex, x, y, advance, width, addLetterSpacing, char) {
+          let glyphObj = glyphMap[glyphId]
+          if (!glyphObj) {
+            const {cmds, crds} = Typr.U.glyphToPath(typrFont, glyphId)
+
+            // Build path string
+            let path = ''
+            let crdsIdx = 0
+            for (let i = 0, len = cmds.length; i < len; i++) {
+              const numArgs = cmdArgLengths[cmds[i]]
+              path += cmds[i]
+              for (let j = 1; j <= numArgs; j++) {
+                path += (j > 1 ? ',' : '') + crds[crdsIdx++]
+              }
+            }
+
+            // Find extents - Glyf gives this in metadata but not CFF, and Typr doesn't
+            // normalize the two, so it's simplest just to iterate ourselves.
+            let xMin, yMin, xMax, yMax
+            if (crds.length) {
+              xMin = yMin = Infinity
+              xMax = yMax = -Infinity
+              for (let i = 0, len = crds.length; i < len; i += 2) {
+                let x = crds[i]
+                let y = crds[i + 1]
+                if (x < xMin) xMin = x
+                if (y < yMin) yMin = y
+                if (x > xMax) xMax = x
+                if (y > yMax) yMax = y
+              }
+            } else {
+              xMin = xMax = yMin = yMax = 0
+            }
+
+            glyphObj = glyphMap[glyphId] = {
+              index: glyphId,
+              advanceWidth: typrFont.hmtx.aWidth[glyphId],
+              xMin,
+              yMin,
+              xMax,
+              yMax,
+              path,
+            }
+          }
+
+          callback.call(
+            null,
+            glyphObj,
+            penX + x * fontScale,
+            y * fontScale,
+            charIndex,
+            width * fontScale,
+            char
+          )
+
+          penX += advance * fontScale
+          if (letterSpacing && addLetterSpacing) {
+            penX += letterSpacing * fontSize
+          }
+        }
       }
     }
 
     return fontObj
+
+    // Split text into runs of Indic scripts, which need a more complex shaper, and everything else.
+    // Scripts for which the font has no shaping rules are part of the latter.
+    function splitByShaper(text) {
+      const runs = []
+      let end = 0
+      let match
+      INDIC_RUNS.lastIndex = 0
+      while ((match = INDIC_RUNS.exec(text))) {
+        if (!shapeIndic) {
+          shapeIndic = createShaper(
+            buffer,
+            code => Typr.U.codeToGlyph(typrFont, code),
+            glyphId => typrFont.hmtx.aWidth[glyphId]
+          )
+        }
+        let shapedRuns = []
+        try {
+          shapedRuns = shapeIndic(match[0])
+        } catch (error) {
+          // Damaged layout tables. The text is still readable without them.
+          console.warn('Troika: unable to shape Indic text, the font may be damaged', error)
+        }
+        const offset = match.index
+        shapedRuns.forEach(({start, end: runEnd, glyphs}) => {
+          if (offset + start > end) runs.push({start: end, end: offset + start})
+          end = offset + runEnd
+          runs.push({start: offset, end, shaped: glyphs})
+        })
+      }
+      if (end < text.length) runs.push({start: end, end: text.length})
+      return runs
+    }
   }
 
   /**
@@ -413,18 +475,18 @@ function parserFactory(Typr, woff2otf) {
     } else if (tag === 'wOF2') {
       throw new Error('woff2 fonts not supported')
     }
-    return wrapFontObj(Typr.parse(buffer)[0])
+    return wrapFontObj(Typr.parse(buffer)[0], buffer)
   }
 }
 
 
 const workerModule = /*#__PURE__*/defineWorkerModule({
   name: 'Typr Font Parser',
-  dependencies: [typrFactory, woff2otfFactory, parserFactory],
-  init(typrFactory, woff2otfFactory, parserFactory) {
+  dependencies: [typrFactory, woff2otfFactory, indicShaperFactory, parserFactory],
+  init(typrFactory, woff2otfFactory, indicShaperFactory, parserFactory) {
     const Typr = typrFactory()
     const woff2otf = woff2otfFactory()
-    return parserFactory(Typr, woff2otf)
+    return parserFactory(Typr, woff2otf, indicShaperFactory())
   }
 })
 
