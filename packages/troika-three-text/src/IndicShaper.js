@@ -18,6 +18,8 @@
 /**
  * @typedef {object} ShapedGlyph
  * @property {number} id - glyph id
+ * @property {string} char - the character it was made from, the first one if there were several. Joiners do not count, so
+ *           this is empty for a glyph that the font made from joiners only.
  * @property {number} charIndex - index of the first character of the syllable this glyph belongs to
  * @property {number} x - horizontal offset, in font units
  * @property {number} y - vertical offset, in font units
@@ -74,15 +76,24 @@ export default function indicShaperFactory() {
     ['init', INIT], ['pres', GLOBAL], ['abvs', GLOBAL], ['blws', GLOBAL], ['psts', GLOBAL], ['haln', GLOBAL]
   ]
   const COMMON_FEATURES = [['rlig', GLOBAL], ['calt', GLOBAL], ['clig', GLOBAL], ['rclt', GLOBAL]]
-  const POSITIONING_FEATURES = ['abvm', 'blwm', 'mark', 'mkmk', 'curs', 'dist', 'kern'].map(tag => [tag, GLOBAL])
+  // Some fonts also position glyphs in the features which are meant for substitutions
+  const POSITIONING_FEATURES = [
+    'abvm', 'blwm', 'mark', 'mkmk', 'curs', 'dist', 'kern', 'pres', 'abvs', 'blws', 'psts', 'haln', 'rlig', 'calt', 'clig', 'rclt'
+  ].map(tag => [tag, GLOBAL])
+  // A zero width joiner between two glyphs does not matter to these
+  const POSITIONING_ACROSS_ZWJ = ['required', 'abvm', 'blwm', 'curs', 'dist', 'kern', 'rlig', 'calt', 'clig', 'rclt']
 
   // Vowels followed by a sign that makes them look like a different vowel. Unicode does not allow these, and browsers
   // show the sign on a dotted circle.
   const INVALID_VOWELS = /\u0905[\u093A\u093B\u093E\u0945\u0946\u0949-\u094C\u094F\u0956\u0957]|\u0906[\u093A\u0945-\u0948]|\u0909\u0941|\u090F[\u0945-\u0947]|\u0985\u09BE|\u098B\u09C3|\u098C\u09E2|\u0A05[\u0A3E\u0A48\u0A4C]|\u0A72[\u0A3F\u0A40\u0A47]|\u0A73[\u0A41\u0A42\u0A4B]|\u0A85[\u0ABE\u0AC5\u0AC7-\u0AC9\u0ACB\u0ACC]|\u0AC5\u0ABE|\u0B05\u0B3E|[\u0B0F\u0B13]\u0B57|\u0B85\u0BC2|\u0C12[\u0C4C\u0C55]|[\u0C3F\u0C46\u0C4A]\u0C55|[\u0C89\u0C8B]\u0CBE|\u0C92\u0CCC|[\u0D07\u0D09]\u0D57|\u0D0E\u0D46|\u0D12[\u0D3E\u0D57]/
 
   const ZWNJ = 0x200C, ZWJ = 0x200D, DOTTED_CIRCLE = 0x25CC
+  // Characters outside of the Indic blocks that can carry a sign in place of a letter
+  const PLACEHOLDER = /[-0-9\u00A0\u00D7\u2010-\u2015\u2022\u25CC\u25FB-\u25FE]/
   // eslint-disable-next-line no-misleading-character-class
-  const INDIC_RUNS = /[\u0900-\u0D7F][\u0900-\u0D7F\u200C\u200D\u25CC\u0020-\u0040\u005B-\u0060\u007B-\u007E\u00A0\u2010-\u2027]*/g
+  const INDIC_TEXT = /[\u0900-\u0D7F][\u0900-\u0D7F\u200C\u200D\u25CC\u0020-\u0040\u005B-\u0060\u007B-\u007E\u00A0\u2010-\u2027]*/
+  // eslint-disable-next-line no-misleading-character-class
+  const INDIC_RUNS = new RegExp(`(?:${PLACEHOLDER.source}[\u200C\u200D]*)?${INDIC_TEXT.source}`, 'g')
 
   // Syllable grammar, in terms of the category letters plus z: ZWNJ, j: ZWJ, d: dotted circle
   const syllableTypes = (() => {
@@ -111,14 +122,15 @@ export default function indicShaperFactory() {
         categories += letter.repeat(+count || 1)
       })
     }
-    return code === ZWNJ ? 'z' : code === ZWJ ? 'j' : code === DOTTED_CIRCLE ? 'd' : categories[code - 0x900] || 'x'
+    return code === ZWNJ ? 'z' : code === ZWJ ? 'j' : code === DOTTED_CIRCLE ? 'd' :
+      categories[code - 0x900] || (PLACEHOLDER.test(String.fromCharCode(code)) ? 'g' : 'x')
   }
 
   // Canonical combining classes, except that the Telugu length marks go before a virama as in HarfBuzz
   function combiningClass(code) {
     return code === 0xC55 ? 4 : code === 0xC56 ? 5 : code === 0xD3B || code === 0xD3C ? 9 : code === 0x952 ? 220 :
       code === 0x951 || code === 0x953 || code === 0x954 || code === 0x9FE ? 230 :
-      code > 0xD7F ? 0 : (code & 0x7F) === 0x3C ? 7 : (code & 0x7F) === 0x4D ? 9 : 0
+      code < 0x900 || code > 0xD7F ? 0 : (code & 0x7F) === 0x3C ? 7 : (code & 0x7F) === 0x4D ? 9 : 0
   }
 
   const isOneOf = (glyph, letters) => !glyph.ligated && letters.indexOf(glyph.category) > -1
@@ -273,15 +285,28 @@ export default function indicShaperFactory() {
       const isGPOS = table === GPOS
       let mask, perSyllable, autoJoiners
 
+      // Adding or removing a glyph moves all glyphs after it, which is slow in a long text. So this sets the glyphs aside
+      // that no lookup has asked for yet, in reverse. hasGlyph has to be called before reading one of those.
+      let unread = []
+      const countGlyphs = () => glyphs.length + unread.length
+      const hasGlyph = index => {
+        while (index >= glyphs.length && unread.length) glyphs.push(unread.pop())
+        return index < glyphs.length
+      }
+      const spliceGlyphs = (index, count, ...added) => {
+        if (!unread.length) unread = glyphs.splice(index + count).reverse()
+        glyphs.splice(index, count, ...added)
+      }
+
       // Find the next glyph in a direction that the lookup does not ignore, and return its index if it matches. Joiners
       // that may be skipped only count if they are asked for explicitly.
       function findMatch(from, step, lookup, isContext, syllable, matches) {
-        for (let i = from + step; i >= 0 && i < glyphs.length; i += step) {
+        for (let i = from + step; i >= 0 && hasGlyph(i); i += step) {
           const glyph = glyphs[i]
           if (isIgnored(glyph, lookup.flag, lookup.markSet)) continue
           const canSkip = !glyph.substituted && (
             glyph.category === 'z' ? isGPOS || (isContext && autoJoiners) :
-            glyph.category === 'j' ? isGPOS || isContext || autoJoiners : false
+            glyph.category === 'j' ? isContext || autoJoiners : false
           )
           if ((isContext || glyph.mask & mask) && (!syllable || syllable === glyph.syllable) && (matches ? matches(glyph) : !canSkip)) {
             return i
@@ -311,10 +336,10 @@ export default function indicShaperFactory() {
         let end = indices[indices.length - 1] + 1
         for (let i = 0; i < count; i++) {
           const sequenceIndex = u16(records + i * 4)
-          if (sequenceIndex >= indices.length || indices[sequenceIndex] >= glyphs.length) continue
-          const oldLength = glyphs.length
+          if (sequenceIndex >= indices.length || !hasGlyph(indices[sequenceIndex])) continue
+          const oldCount = countGlyphs()
           applyLookupAt(getLookup(table, u16(records + i * 4 + 2)), indices[sequenceIndex])
-          let delta = glyphs.length - oldLength
+          let delta = countGlyphs() - oldCount
           if (delta) {
             end = Math.max(end + delta, indices[sequenceIndex])
             // Glyphs were added after this one, or removed: update the following indices
@@ -453,12 +478,13 @@ export default function indicShaperFactory() {
           total += lastCount
         }
         if (isLigature && lastId) {
-          for (let j = matched[matched.length - 1] + 1; j < glyphs.length && glyphs[j].ligatureId === lastId && glyphs[j].component; j++) {
+          for (let j = matched[matched.length - 1] + 1; hasGlyph(j) && glyphs[j].ligatureId === lastId && glyphs[j].component; j++) {
             updateMark(glyphs[j])
           }
         }
 
         replaceGlyph(glyph, id)
+        glyph.char = parts.map(part => part.char).join('').charAt(0)
         glyph.ligated = true
         glyph.multiplied = false
         if (isLigature) {
@@ -467,7 +493,7 @@ export default function indicShaperFactory() {
           glyph.component = 0
           glyph.components = total
         }
-        for (let i = matched.length; i--;) glyphs.splice(matched[i], 1)
+        for (let i = matched.length; i--;) spliceGlyphs(matched[i], 1)
         return (matched.length ? matched[matched.length - 1] - matched.length : index) + 1
       }
 
@@ -498,7 +524,7 @@ export default function indicShaperFactory() {
               if (!glyph.ligatureId) part.component = i
               parts.push(part)
             }
-            glyphs.splice(index, 1, ...parts)
+            spliceGlyphs(index, 1, ...parts)
           }
           return index + count
         }
@@ -676,7 +702,7 @@ export default function indicShaperFactory() {
           applyReverse(lookup)
           return
         }
-        for (let index = 0; index < glyphs.length;) {
+        for (let index = 0; hasGlyph(index);) {
           const end = glyphs[index].mask & mask ? applyLookupAt(lookup, index) : -1
           index = end > -1 ? end : index + 1
         }
@@ -773,8 +799,9 @@ export default function indicShaperFactory() {
    * @param {ArrayBuffer} buffer - the font file, not compressed
    * @param {(code:number) => number} getGlyphId - returns 0 for a character that the font does not have
    * @param {(glyphId:number) => number} getAdvance
-   * @returns {(text:string) => (ShapedGlyph[]|null)} shapes text that matches INDIC_RUNS. It returns null if the font
-   *          has no OpenType features for the script, so that the caller can fall back to its generic shaping.
+   * @returns {(text:string) => {start:number, end:number, glyphs:ShapedGlyph[]}[]} shapes text that matches INDIC_RUNS.
+   *          It returns the parts of the text whose script has OpenType features in the font. The others are left out, so
+   *          that the caller can fall back to its generic shaping.
    */
   function createShaper(buffer, getGlyphId, getAdvance) {
     const engine = createLayoutEngine(buffer)
@@ -809,7 +836,7 @@ export default function indicShaperFactory() {
             basicLookups: BASIC_FEATURES.map(feature => collectLookups(features, [feature], true, false)),
             finalLookups: collectLookups(features, PRESENTATION_FEATURES.concat(COMMON_FEATURES), true, COMMON_FEATURES.map(f => f[0])),
             positioningLookups: positioning ?
-              collectLookups(positioning.features, POSITIONING_FEATURES.concat([['required', GLOBAL]]), false, true) : []
+              collectLookups(positioning.features, POSITIONING_FEATURES.concat([['required', GLOBAL]]), false, POSITIONING_ACROSS_ZWJ) : []
           }
         }
         plans[scriptIndex] = plan
@@ -825,7 +852,8 @@ export default function indicShaperFactory() {
       const add = (code, charIndex) => {
         const category = getCategory(code)
         glyphs.push({
-          id: getGlyphId(code), code, charIndex, category, mask: GLOBAL, syllable: 0,
+          id: getGlyphId(code), code, char: /[zj]/.test(category) ? '' : String.fromCharCode(code),
+          charIndex, category, mask: GLOBAL, syllable: 0,
           position: SIGN_POSITIONS[category] || ('cqwkvgd'.indexOf(category) > -1 ? BASE_C : END),
           glyphClass: engine.guessGlyphClass(code),
           x: 0, y: 0, advance: 0
@@ -861,15 +889,13 @@ export default function indicShaperFactory() {
           // Bengali YYA is excluded from Unicode composition, but fonts expect it
           const joined = pair === '\u09AF\u09BC' ? 0x9DF : normalized.length === 1 && normalized.charCodeAt(0)
           if (joined && getGlyphId(joined)) {
-            const {charIndex} = first
-            glyphs.splice(i - 1, 2)
-            const rest = glyphs.splice(i - 1)
-            add(joined, charIndex)
-            rest.forEach(glyph => glyphs.push(glyph))
+            add(joined, first.charIndex)
+            glyphs[i - 1] = glyphs.pop()
+            glyphs[i] = null
           }
         }
       }
-      return glyphs
+      return glyphs.filter(Boolean)
     }
 
     /**
@@ -1250,7 +1276,7 @@ export default function indicShaperFactory() {
         // Signs without a letter to attach to are shown on a dotted circle
         if (type === BROKEN_SYLLABLE && dottedCircle) {
           syllable.splice(syllable[0].category === 'e' ? 1 : 0, 0, Object.assign({}, syllable[0], {
-            id: dottedCircle, code: DOTTED_CIRCLE, category: 'd', position: END, glyphClass: 1, substituted: false, ligated: false
+            id: dottedCircle, code: DOTTED_CIRCLE, char: '\u25CC', category: 'd', position: END, glyphClass: 1, substituted: false, ligated: false
           }))
         }
         reorderInitially(plan, syllable)
@@ -1282,7 +1308,9 @@ export default function indicShaperFactory() {
       // Split the text where the script changes. Joiners, dandas, Vedic accents, spaces, digits and punctuation belong to
       // any script.
       const runs = []
-      let start = 0
+      // A placeholder at the start is left out if it does not carry a sign
+      const first = text.search(/[\u0900-\u0D7F]/)
+      let start = first > 0 && !/[nhwlABSPTUGosa]/.test(getCategory(text.charCodeAt(first))) ? first : 0
       let scriptIndex = -1
       const finish = end => {
         const shaped = shapeScript(text.slice(start, end), Math.max(scriptIndex, 0))
@@ -1290,8 +1318,8 @@ export default function indicShaperFactory() {
           runs.push({
             start,
             end,
-            glyphs: shaped.map(({id, code, charIndex, x, y, advance}) => (
-              {id, char: String.fromCharCode(code), charIndex: charIndex + start, x, y, advance}
+            glyphs: shaped.map(({id, char, charIndex, x, y, advance}) => (
+              {id, char, charIndex: charIndex + start, x, y, advance}
             ))
           })
         }

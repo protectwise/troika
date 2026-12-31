@@ -318,7 +318,7 @@ export function createTypesetter(resolveFonts, bidi) {
           glyphX += prevRunEndX
           charIndex += run.start
           // All glyphs of a syllable have the index of its first character, which says nothing about the glyph itself
-          const char = glyphChar || text.charAt(charIndex)
+          const char = glyphChar === undefined ? text.charAt(charIndex) : glyphChar
           const curLineCount = currentLine.count
           let nextLine
 
@@ -335,7 +335,8 @@ export function createTypesetter(resolveFonts, bidi) {
           // If a non-whitespace character overflows the max width, we need to soft-wrap
           if (canWrap && hasMaxWidth && !glyphObj.isWhitespace && glyphX + glyphWidth + lineXOffset > maxWidth && curLineCount) {
             // If it's the first char after a whitespace, start a new line
-            if (currentLine.glyphAt(curLineCount - 1).glyphObj.canBreakAfter) {
+            const lastGlyph = currentLine.glyphAt(curLineCount - 1)
+            if (lastGlyph.glyphObj.canBreakAfter && lastGlyph.charIndex !== charIndex) {
               nextLine = new TextLine()
               lineXOffset = -glyphX
             } else {
@@ -357,8 +358,8 @@ export function createTypesetter(resolveFonts, bidi) {
                   }
                   break
                 }
-                // Found a soft break point; move all chars since it to a new line
-                else if (currentLine.glyphAt(i).glyphObj.canBreakAfter) {
+                // Found a soft break point; move all chars since it to a new line. A hyphen that carries a sign is not one.
+                else if (currentLine.glyphAt(i).glyphObj.canBreakAfter && currentLine.glyphAt(i + 1).charIndex !== currentLine.glyphAt(i).charIndex) {
                   nextLine = splitLine(currentLine, i + 1)
                   break
                 }

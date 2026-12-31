@@ -16,7 +16,7 @@ import { defineWorkerModule } from 'troika-worker-utils'
  * @property {(number) => boolean} supportsCodePoint
  * @property {(text:string, fontSize:number, letterSpacing:number, callback) => number} forEachGlyph
  *           callback(glyphObj, x, y, charIndex, width, char): `char` is only set for glyphs of Indic scripts, whose `charIndex`
- *           is that of the first character of their syllable
+ *           is that of the first character of their syllable. It is empty for glyphs that the font made from joiners only.
  * @property {number} lineGap
  * @property {number} capHeight
  * @property {number} unitsPerEm
