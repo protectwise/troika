@@ -131,3 +131,48 @@ describe('layout', () => {
     expect(widthOf(mixed)).toBeCloseTo(3 * widthOf(typeset(kannada, word)), 2)
   })
 })
+
+describe('unusual input', () => {
+  test('a syllable that starts with a joiner does not hide its glyphs elsewhere', async () => {
+    const font = await loadFont('kannada-subset.ttf')
+    const count = typeset(font, 'ಕಾ').glyphIds.length
+    const other = await loadFont('kannada-subset.ttf')
+    typeset(other, 'ಕ \u200Cಾ')
+    expect(typeset(other, 'ಕಾ').glyphIds).toHaveLength(count)
+  })
+
+  test('Vedic accents do not end a run of another script', () => {
+    const ids = text => getGlyphs(kannada, text).glyphs.map(({id}) => id)
+    const word = ids('ಸ್ತ್ರೀ')
+    expect(ids('ಸ್ತ್ರೀ ಅ\u0952').slice(0, word.length)).toEqual(word)
+  })
+
+  test('caret positions are finite if marks are reordered at the start', () => {
+    for (const text of ['\u0CCD\u0CBC', '\u0951\u0CCD\u0CB0']) {
+      expect(Array.from(typeset(kannada, text).caretPositions).every(Number.isFinite)).toBe(true)
+    }
+  })
+
+  test('a script without rules in the font does not affect other scripts', () => {
+    const word = getGlyphs(kannada, 'ಸ್ತ್ರೀ').glyphs
+    const mixed = getGlyphs(kannada, 'ಸ್ತ್ರೀक').glyphs
+    expect(mixed.slice(0, word.length)).toEqual(word)
+    expect(mixed[word.length].charIndex).toBe(6)
+  })
+
+  test('damaged layout tables fall back to unshaped text', async () => {
+    const bytes = new Uint8Array(readFileSync(join(__dirname, 'fixtures', 'kannada-subset.ttf')))
+    const view = new DataView(bytes.buffer)
+    for (let i = 0; i < view.getUint16(4); i++) {
+      const record = 12 + i * 16
+      if (String.fromCharCode(...bytes.slice(record, record + 4)) === 'GDEF') {
+        view.setUint16(view.getUint32(record + 8) + 10, 0xFFF0) // points outside of the file
+      }
+    }
+    const font = await fontParser.onMainThread(bytes.buffer)
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {})
+    expect(getGlyphs(font, 'ಸ್ತ್ರೀ').glyphs.length).toBeGreaterThan(0)
+    expect(warn).toHaveBeenCalled()
+    warn.mockRestore()
+  })
+})

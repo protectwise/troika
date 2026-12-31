@@ -15,6 +15,8 @@ import { defineWorkerModule } from 'troika-worker-utils'
  * @property {number} xHeight
  * @property {(number) => boolean} supportsCodePoint
  * @property {(text:string, fontSize:number, letterSpacing:number, callback) => number} forEachGlyph
+ *           callback(glyphObj, x, y, charIndex, width, char): `char` is only set for glyphs of Indic scripts, whose `charIndex`
+ *           is that of the first character of their syllable
  * @property {number} lineGap
  * @property {number} capHeight
  * @property {number} unitsPerEm
@@ -329,10 +331,10 @@ function parserFactory(Typr, woff2otf, {INDIC_RUNS, createShaper}) {
 
         splitByShaper(text).forEach(({start, end, shaped}) => {
           if (shaped) {
-            shaped.forEach(({id, charIndex, x, y, advance}, i) => {
+            shaped.forEach(({id, char, charIndex, x, y, advance}, i) => {
               // All glyphs of a syllable share a charIndex; keep them together when adding letterSpacing
               const isLast = i === shaped.length - 1 || shaped[i + 1].charIndex !== charIndex
-              addGlyph(id, start + charIndex, x, y, advance, advance, isLast)
+              addGlyph(id, start + charIndex, x, y, advance, advance, isLast, char)
             })
             return
           }
@@ -362,7 +364,7 @@ function parserFactory(Typr, woff2otf, {INDIC_RUNS, createShaper}) {
 
         return penX
 
-        function addGlyph(glyphId, charIndex, x, y, advance, width, addLetterSpacing) {
+        function addGlyph(glyphId, charIndex, x, y, advance, width, addLetterSpacing, char) {
           let glyphObj = glyphMap[glyphId]
           if (!glyphObj) {
             const {cmds, crds} = Typr.U.glyphToPath(typrFont, glyphId)
@@ -413,7 +415,8 @@ function parserFactory(Typr, woff2otf, {INDIC_RUNS, createShaper}) {
             penX + x * fontScale,
             y * fontScale,
             charIndex,
-            width * fontScale
+            width * fontScale,
+            char
           )
 
           penX += advance * fontScale
@@ -427,7 +430,7 @@ function parserFactory(Typr, woff2otf, {INDIC_RUNS, createShaper}) {
     return fontObj
 
     // Split text into runs of Indic scripts, which need a more complex shaper, and everything else.
-    // The runs are not split if the font has no shaping rules for the script.
+    // Scripts for which the font has no shaping rules are part of the latter.
     function splitByShaper(text) {
       const runs = []
       let end = 0
@@ -441,12 +444,19 @@ function parserFactory(Typr, woff2otf, {INDIC_RUNS, createShaper}) {
             glyphId => typrFont.hmtx.aWidth[glyphId]
           )
         }
-        const shaped = shapeIndic(match[0])
-        if (shaped) {
-          if (match.index > end) runs.push({start: end, end: match.index})
-          end = match.index + match[0].length
-          runs.push({start: match.index, end, shaped})
+        let shapedRuns = []
+        try {
+          shapedRuns = shapeIndic(match[0])
+        } catch (error) {
+          // Damaged layout tables. The text is still readable without them.
+          console.warn('Troika: unable to shape Indic text, the font may be damaged', error)
         }
+        const offset = match.index
+        shapedRuns.forEach(({start, end: runEnd, glyphs}) => {
+          if (offset + start > end) runs.push({start: end, end: offset + start})
+          end = offset + runEnd
+          runs.push({start: offset, end, shaped: glyphs})
+        })
       }
       if (end < text.length) runs.push({start: end, end: text.length})
       return runs

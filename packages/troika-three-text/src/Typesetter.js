@@ -314,10 +314,11 @@ export function createTypesetter(resolveFonts, bidi) {
         }
 
         const runText = text.slice(run.start, run.end + 1)
-        const runWidth = fontObj.forEachGlyph(runText, effectiveFontSize, letterSpacing, (glyphObj, glyphX, glyphY, charIndex, glyphWidth) => {
+        const runWidth = fontObj.forEachGlyph(runText, effectiveFontSize, letterSpacing, (glyphObj, glyphX, glyphY, charIndex, glyphWidth, glyphChar) => {
           glyphX += prevRunEndX
           charIndex += run.start
-          const char = text.charAt(charIndex)
+          // All glyphs of a syllable have the index of its first character, which says nothing about the glyph itself
+          const char = glyphChar || text.charAt(charIndex)
           const curLineCount = currentLine.count
           let nextLine
 
@@ -416,7 +417,7 @@ export function createTypesetter(resolveFonts, bidi) {
             for (let j = i; j-- && line.glyphAt(j).charIndex === charIndex;) {
               line.width = Math.max(line.width, line.glyphAt(j).x + line.glyphAt(j).width)
             }
-            line.glyphAt(i)
+            line.glyphAt(i) // glyphInfo is shared, so point it to the current glyph again
             if (line.width > maxLineWidth) {
               maxLineWidth = line.width
             }
