@@ -9,6 +9,7 @@ indic-synthetic.ttf      A made up font without outlines. It has one glyph per c
                          Devanagari also has a ligature and marks with anchors.
 kannada-subset.ttf       The glyphs of Noto Sans Kannada (SIL Open Font License 1.1) that the test words need.
 indic-shaping.json       [text, [[glyph id, x, y], ...], total advance] for each font, in font units.
+                         For the placeholders: [all characters that were tried, those that can carry a sign].
 """
 import json
 import sys
@@ -37,16 +38,19 @@ SCRIPTS = {
 }
 
 SYNTHETIC_TEXTS = {
-    'Devanagari': 'कि क्ति र्क र्कि र्क्ति क्र क्षि हिन्दी स्त्री र्\u200dक क्\u200cत क़ि ि अा कं',
-    'Bengali': 'কি কে কো কৌ র্ক র্কি ক্র স্ত্রী বাংলা ড় য়ি খেকে কোে',
-    'Gurmukhi': 'ਕਿ ਪੰਜਾਬੀ ਕ੍ਰਿ ਸ਼ਿ ਅਾ ਕੁੰ',
-    'Gujarati': 'કિ ર્કિ ગુજરાતી ક્ષિ સ્ત્રી અા',
-    'Oriya': 'କି କେ କୋ କୌ ର୍କ ଓଡ଼ିଆ କ୍ରେ ଅା',
-    'Tamil': 'கி கெ கொ கோ கௌ தமிழ் க்ஷெ ஸ்ரீ',
-    'Telugu': 'కి కై తెలుగు స్త్రీ క్రై ర్క',
-    'Kannada': 'ಕಿ ಕೀ ಕೊ ಕೋ ರ್ಕ ರ್ಕೀ ಕನ್ನಡ ಸ್ತ್ರೀ ರ್\u200dಕ ಕ್\u200cತ ಒೌ',
-    'Malayalam': 'കി കെ കൊ കോ കൌ മലയാളം സ്ത്രീ ക്രെ ഒാ',
+    'Devanagari': 'कि क्ति र्क र्कि र्क्ति क्र क्षि हिन्दी स्त्री र्\u200dक क्\u200cत क़ि ि अा कं क्< -ि 5\u200dि ×्क ◌ि',
+    'Bengali': 'কি কে কো কৌ র্ক র্কি ক্র স্ত্রী বাংলা ড় য়ি খেকে কোে -ে 5ো',
+    'Gurmukhi': 'ਕਿ ਪੰਜਾਬੀ ਕ੍ਰਿ ਸ਼ਿ ਅਾ ਕੁੰ -ਿ',
+    'Gujarati': 'કિ ર્કિ ગુજરાતી ક્ષિ સ્ત્રી અા -િ',
+    'Oriya': 'କି କେ କୋ କୌ ର୍କ ଓଡ଼ିଆ କ୍ରେ ଅା -େ',
+    'Tamil': 'கி கெ கொ கோ கௌ தமிழ் க்ஷெ ஸ்ரீ -ொ',
+    'Telugu': 'కి కై తెలుగు స్త్రీ క్రై ర్క -ై',
+    'Kannada': 'ಕಿ ಕೀ ಕೊ ಕೋ ರ್ಕ ರ್ಕೀ ಕನ್ನಡ ಸ್ತ್ರೀ ರ್\u200dಕ ಕ್\u200cತ ಒೌ -ೀ 5್ಕ',
+    'Malayalam': 'കി കെ കൊ കോ കൌ മലയാളം സ്ത്രീ ക്രെ ഒാ -െ',
 }
+
+# Characters that are shared by all scripts. Some of them can carry a sign, the others get a dotted circle for it.
+COMMON_CHARACTERS = [*range(0x20, 0x7F), 0xA0, 0xD7, *range(0x2010, 0x2028), *range(0x25FB, 0x25FF)]
 
 # Marks on a base, on another mark, on each part of a ligature, and on a base with a vowel sign in between
 MARKED_TEXTS = 'कँ क॒ कँ॑ क्षँ क्ष॒ कि॒ क्किँ हिँ॑ ग॒णे॑'
@@ -141,6 +145,16 @@ def shape(path, words, script):
     return results
 
 
+def find_placeholders(path):
+    circle = shape(path, ['\u25CC'], 'Deva')[0][1][0][0]
+    found = set()
+    for first, _, script, _ in SCRIPTS.values():
+        results = shape(path, [chr(c) + chr(first + 0x3E) for c in COMMON_CHARACTERS], script)
+        found.add(''.join(text[0] for text, glyphs, _ in results if circle not in [glyph[0] for glyph in glyphs]))
+    placeholders, = found  # they are the same in all scripts
+    return [''.join(map(chr, COMMON_CHARACTERS)), placeholders]
+
+
 if __name__ == '__main__':
     synthetic, kannada = HERE / 'indic-synthetic.ttf', HERE / 'kannada-subset.ttf'
     make_synthetic_font(synthetic)
@@ -149,6 +163,7 @@ if __name__ == '__main__':
         'synthetic': {name: shape(synthetic, SYNTHETIC_TEXTS[name].split(' '), SCRIPTS[name][2]) for name in SCRIPTS},
         'marks': shape(synthetic, MARKED_TEXTS.split(' '), 'Deva'),
         'kannada': shape(kannada, KANNADA_WORDS.split(' ') + KANNADA_PHRASES, 'Knda'),
+        'placeholders': find_placeholders(synthetic),
     }
     lines = json.dumps(expected, ensure_ascii=True).replace('], ["', '],\n["')
     (HERE / 'indic-shaping.json').write_text(lines + '\n')

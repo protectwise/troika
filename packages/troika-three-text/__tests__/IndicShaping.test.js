@@ -9,11 +9,48 @@ import expected from './fixtures/indic-shaping.json'
 
 const bidi = bidiFactory()
 
-async function loadFont(name) {
-  const bytes = new Uint8Array(readFileSync(join(__dirname, 'fixtures', name)))
+async function loadFont(name, change = bytes => bytes) {
+  const bytes = change(new Uint8Array(readFileSync(join(__dirname, 'fixtures', name))))
   const font = await fontParser.onMainThread(bytes.buffer)
   font.src = name
   return font
+}
+
+// Find the entry of a table in a font file. It has the offset of the table at 8 and its length at 12.
+function findTable(bytes, name) {
+  let record = 12
+  while (String.fromCharCode(...bytes.slice(record, record + 4)) !== name) record += 16
+  return record
+}
+
+// Replace the substitutions of a font by ligatures for Kannada: [[...glyph ids], id of the ligature]
+function replaceLigatures(bytes, ligatures) {
+  const tag = name => [0, 2].map(i => name.charCodeAt(i) << 8 | name.charCodeAt(i + 1))
+  // Some values, the number of subtables, their offsets, and the subtables
+  const makeTable = (values, subtables) => {
+    let offset = 2 * (values.length + 1 + subtables.length)
+    const offsets = subtables.map(({length}) => (offset += 2 * length) - 2 * length)
+    return [...values, subtables.length, ...offsets, ...subtables.flat()]
+  }
+  const firstIds = Array.from(new Set(ligatures.map(([ids]) => ids[0]))).sort((a, b) => a - b)
+  const lookup = makeTable([1, 0], firstIds.map(firstId => makeTable([], ligatures.filter(([ids]) => ids[0] === firstId)
+    .map(([ids, ligature]) => [ligature, ids.length, ...ids.slice(1)]))))
+  lookup[1] = 2 * lookup.length
+  lookup.push(1, firstIds.length, ...firstIds)
+  const table = [
+    1, 0, 10, 30, 44,
+    1, ...tag('knd2'), 8, 4, 0, 0, 0xFFFF, 1, 0,
+    1, ...tag('akhn'), 8, 0, 1, 0,
+    ...makeTable([], [makeTable([4, 0], [lookup])])
+  ]
+  const result = new Uint8Array(bytes.length + 2 * table.length)
+  result.set(bytes)
+  const view = new DataView(result.buffer)
+  table.forEach((value, i) => view.setUint16(bytes.length + 2 * i, value))
+  const record = findTable(bytes, 'GSUB')
+  view.setUint32(record + 8, bytes.length)
+  view.setUint32(record + 12, 2 * table.length)
+  return result
 }
 
 function getGlyphs(font, text, letterSpacing = 0) {
@@ -34,10 +71,26 @@ function typeset(font, text, options) {
   return result
 }
 
-function getLineOfEachChar({caretPositions}, text) {
-  const bottoms = Array.from(text, (_, i) => caretPositions[i * 4 + 2])
-  const lines = Array.from(new Set(bottoms))
-  return bottoms.map(bottom => lines.indexOf(bottom))
+// The first character of the syllable and the line, as the height of its baseline, of every visible glyph
+function getLineOfEachGlyph(font, text, options) {
+  const {glyphPositions, glyphIds} = typeset(font, text, options)
+  const own = []
+  font.forEachGlyph(text, 10, 0, (glyph, x, y, charIndex) => {
+    if (glyph.path) own.push({y, charIndex})
+  })
+  expect(glyphIds).toHaveLength(own.length)
+  return own.map(({y, charIndex}, i) => ({charIndex, line: (glyphPositions[i * 2 + 1] - y).toFixed(2)}))
+}
+
+function expectWholeSyllables(font, text, maxWidths) {
+  maxWidths.forEach(maxWidth => {
+    const lines = {}
+    getLineOfEachGlyph(font, text, {maxWidth, overflowWrap: 'break-word'}).forEach(({charIndex, line}) => {
+      lines[charIndex] = lines[charIndex] || line
+      expect({maxWidth, charIndex, line}).toEqual({maxWidth, charIndex, line: lines[charIndex]})
+    })
+    expect(new Set(Object.values(lines)).size).toBeGreaterThan(1)
+  })
 }
 
 function expectSameAsHarfBuzz(font, [text, glyphs, advance]) {
@@ -69,6 +122,23 @@ describe('shaping', () => {
 
   test.each(expected.marks)('marks with anchors: %s', (...entry) => {
     expectSameAsHarfBuzz(synthetic, entry)
+  })
+
+  test('puts signs on the same characters as HarfBuzz, and on a dotted circle after others', () => {
+    const [characters, placeholders] = expected.placeholders
+    const circle = getGlyphs(synthetic, '\u25cc').glyphs[0].id
+    for (let sign = 0x93E; sign < 0xD80; sign += 0x80) {
+      const hasCircle = text => getGlyphs(synthetic, text).glyphs.some(({id}) => id === circle)
+      expect(Array.from(characters).filter(c => !hasCircle(c + String.fromCharCode(sign))).join('')).toBe(placeholders)
+    }
+  })
+
+  test.each(['12', '-', 'abc-', '(1-', ' -'])('does not change %j before a word', before => {
+    const {glyphs, width} = getGlyphs(kannada, before)
+    const word = getGlyphs(kannada, 'ಕನ್ನಡ').glyphs
+    expect(getGlyphs(kannada, before + 'ಕನ್ನಡ').glyphs).toEqual(glyphs.concat(
+      word.map(({id, x, y, charIndex}) => ({id, x: x + width, y, charIndex: charIndex + before.length}))
+    ))
   })
 
   test('gives the same result when words are part of a longer text', () => {
@@ -103,18 +173,13 @@ describe('shaping', () => {
 
 describe('layout', () => {
   const text = 'ಕನ್ನಡ ಸ್ತ್ರೀ ರಾಷ್ಟ್ರ'
-  const syllables = ['ಕ', 'ನ್ನ', 'ಡ', ' ', 'ಸ್ತ್ರೀ', ' ', 'ರಾ', 'ಷ್ಟ್ರ']
 
   test('never breaks a line inside a syllable', () => {
-    [1, 8, 12, 20].forEach(maxWidth => {
-      const lines = getLineOfEachChar(typeset(kannada, text, {maxWidth, overflowWrap: 'break-word'}), text)
-      expect(new Set(lines).size).toBeGreaterThan(1)
-      let index = 0
-      syllables.forEach(syllable => {
-        const own = lines.slice(index, index += syllable.length)
-        expect(new Set(own).size).toBe(1)
-      })
-    })
+    expectWholeSyllables(kannada, text, [1, 4, 8, 12, 16, 20])
+  })
+
+  test('never breaks a line between a hyphen and the sign on it', () => {
+    expectWholeSyllables(kannada, 'ಕ-\u0cbeಕಕ', Array.from({length: 20}, (_, i) => i + 1))
   })
 
   test('has carets for every character, from left to right', () => {
@@ -164,16 +229,24 @@ describe('unusual input', () => {
     expect(mixed[word.length].charIndex).toBe(6)
   })
 
-  test('damaged layout tables fall back to unshaped text', async () => {
-    const bytes = new Uint8Array(readFileSync(join(__dirname, 'fixtures', 'kannada-subset.ttf')))
-    const view = new DataView(bytes.buffer)
-    for (let i = 0; i < view.getUint16(4); i++) {
-      const record = 12 + i * 16
-      if (String.fromCharCode(...bytes.slice(record, record + 4)) === 'GDEF') {
-        view.setUint16(view.getUint32(record + 8) + 10, 0xFFF0) // points outside of the file
-      }
+  test.each([0, 1, 2])('a glyph made from a joiner is visible, also in later texts (%i first)', async first => {
+    const plain = await loadFont('kannada-subset.ttf', bytes => replaceLigatures(bytes, []))
+    const [zwj, virama, ya, ma, ha] = Array.from('\u200d\u0ccdಯಮಹ', char => getGlyphs(plain, char).glyphs[0].id)
+    // With and without a joiner before the virama, and a joiner alone
+    const ligatures = [[[zwj, virama, ya], ma], [[virama, ya], ma], [[zwj], ha]]
+    const font = await loadFont('kannada-subset.ttf', bytes => replaceLigatures(bytes, ligatures))
+    const texts = ['ರ್\u200dಯ', 'ಕ್ಯ', 'ಕ\u200d']
+    for (const text of [texts[first], ...texts, 'ಮಹ']) {
+      expect(typeset(font, text).glyphIds).toHaveLength(2)
     }
-    const font = await fontParser.onMainThread(bytes.buffer)
+  })
+
+  test('damaged layout tables fall back to unshaped text', async () => {
+    const font = await loadFont('kannada-subset.ttf', bytes => {
+      const view = new DataView(bytes.buffer)
+      view.setUint16(view.getUint32(findTable(bytes, 'GDEF') + 8) + 10, 0xFFF0) // points outside of the file
+      return bytes
+    })
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => {})
     expect(getGlyphs(font, 'ಸ್ತ್ರೀ').glyphs.length).toBeGreaterThan(0)
     expect(warn).toHaveBeenCalled()
