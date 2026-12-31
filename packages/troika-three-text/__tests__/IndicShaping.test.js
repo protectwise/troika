@@ -67,6 +67,10 @@ describe('shaping', () => {
     expectSameAsHarfBuzz(kannada, entry)
   })
 
+  test.each(expected.marks)('marks with anchors: %s', (...entry) => {
+    expectSameAsHarfBuzz(synthetic, entry)
+  })
+
   test('gives the same result when words are part of a longer text', () => {
     const {glyphs} = getGlyphs(kannada, 'abc ಸ್ತ್ರೀ abc ಕನ್ನಡ')
     const [stri, kannadaWord] = ['ಸ್ತ್ರೀ', 'ಕನ್ನಡ'].map(word => expected.kannada.find(([text]) => text === word))
