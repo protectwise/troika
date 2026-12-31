@@ -127,7 +127,9 @@ export default function indicShaperFactory() {
   const isJoiner = glyph => isOneOf(glyph, 'zj')
   const isVowelSign = glyph => isOneOf(glyph, 'lABSPGTU')
 
-  const isWordCharacter = new RegExp('[\\p{L}\\p{M}\\p{Cf}]', 'u')
+  let wordCharacter
+  const isWordCharacter = code =>
+    (wordCharacter || (wordCharacter = new RegExp('[\\p{L}\\p{M}\\p{Cf}]', 'u'))).test(String.fromCharCode(code))
 
   function move(glyphs, from, to) {
     glyphs.splice(to, 0, glyphs.splice(from, 1)[0])
@@ -336,6 +338,10 @@ export default function indicShaperFactory() {
         const glyph = glyphs[index]
         const syllable = perSyllable && glyph.syllable
         const format = u16(subtable)
+        // Most glyphs are not covered, so check that before anything else
+        const coverage = format < 3 ? subtable + 2 : subtable + (isChained ? 6 + u16(subtable + 2) * 2 : 6)
+        const covered = format > 3 ? -1 : coverageIndex(subtable + u16(coverage), glyph.id)
+        if (covered < 0) return -1
 
         const tryRule = (rule, matchers) => {
           let offset = rule
@@ -380,12 +386,10 @@ export default function indicShaperFactory() {
         }
 
         if (format === 1) {
-          const covered = coverageIndex(subtable + u16(subtable + 2), glyph.id)
           const byId = (g, id) => g.id === id
-          return covered < 0 ? -1 : tryRuleSet(covered, 4, [byId, byId, byId])
+          return tryRuleSet(covered, 4, [byId, byId, byId])
         }
         if (format === 2) {
-          if (coverageIndex(subtable + u16(subtable + 2), glyph.id) < 0) return -1
           const byClass = [0, 1, 2].map(i => {
             const offset = u16(subtable + 4 + (isChained ? i * 2 : 0))
             return (g, cls) => (offset ? classOf(subtable + offset, g.id) : 0) === cls
@@ -406,7 +410,6 @@ export default function indicShaperFactory() {
             const lookaheadCount = u16(offset)
             const lookaheadList = offset + 2
             offset = lookaheadList + lookaheadCount * 2
-            if (!byCoverage(glyph, u16(inputList))) return -1
             const matched = matchSequence(index, 1, inputCount - 1, lookup, false, syllable, (g, i) => byCoverage(g, u16(inputList + 2 + i * 2)))
             if (!matched) return -1
             const indices = [index].concat(matched)
@@ -418,7 +421,6 @@ export default function indicShaperFactory() {
           }
           const count = u16(offset)
           const list = offset + 4
-          if (!byCoverage(glyph, u16(list))) return -1
           const matched = matchSequence(index, 1, count - 1, lookup, false, syllable, (g, i) => byCoverage(g, u16(list + 2 + i * 2)))
           return matched ? applyNested([index].concat(matched), u16(offset + 2), list + count * 2) : -1
         }
@@ -526,7 +528,7 @@ export default function indicShaperFactory() {
         return size
       }
 
-      function attachMark(mark, markIndex, target, targetIndex, markArray, markCovered, anchors, row, classCount) {
+      function attachMark(mark, markIndex, target, markArray, markCovered, anchors, row, classCount) {
         const markRecord = markArray + 2 + markCovered * 4
         const anchorOffset = u16(anchors + 2 + (row * classCount + u16(markRecord)) * 2)
         if (!anchorOffset) return -1
@@ -611,7 +613,7 @@ export default function indicShaperFactory() {
           const comp1 = glyph.component || 0, comp2 = glyphs[prev].component || 0
           if (id1 === id2 ? id1 && comp1 !== comp2 : !(id1 && !comp1) && !(id2 && !comp2)) return -1
           const row = coverageIndex(targetCoverage, glyphs[prev].id)
-          return row < 0 ? -1 : attachMark(glyph, index, glyphs[prev], prev, markArray, covered, targetArray, row, classCount)
+          return row < 0 ? -1 : attachMark(glyph, index, glyphs[prev], markArray, covered, targetArray, row, classCount)
         }
         if (type === 4 || type === 5) {
           let prev = index
@@ -623,13 +625,13 @@ export default function indicShaperFactory() {
           const row = prev < 0 ? -1 : coverageIndex(targetCoverage, glyphs[prev].id)
           if (row < 0) return -1
           if (type === 4) {
-            return attachMark(glyph, index, glyphs[prev], prev, markArray, covered, targetArray, row, classCount)
+            return attachMark(glyph, index, glyphs[prev], markArray, covered, targetArray, row, classCount)
           }
           const ligature = targetArray + u16(targetArray + 2 + row * 2)
           const componentCount = u16(ligature)
           const component = glyph.ligatureId && glyph.ligatureId === glyphs[prev].ligatureId && glyph.component ?
             Math.min(glyph.component, componentCount) : componentCount
-          return attachMark(glyph, index, glyphs[prev], prev, markArray, covered, ligature, component - 1, classCount)
+          return attachMark(glyph, index, glyphs[prev], markArray, covered, ligature, component - 1, classCount)
         }
         return -1
       }
@@ -888,9 +890,12 @@ export default function indicShaperFactory() {
           }
         }
         types.push(type)
+        // The first glyph is not always the first character, since marks were put in canonical order
+        let charIndex = glyphs[start].charIndex
+        for (let i = start; i < end; i++) charIndex = Math.min(charIndex, glyphs[i].charIndex)
         for (let i = start; i < end; i++) {
           glyphs[i].syllable = types.length - 1
-          glyphs[i].charIndex = glyphs[start].charIndex
+          glyphs[i].charIndex = charIndex
         }
         start = end
       }
@@ -1198,7 +1203,7 @@ export default function indicShaperFactory() {
       }
 
       // Word-initial forms
-      if (glyphs[0].position === PRE_M && !(previousGlyph && isWordCharacter.test(String.fromCharCode(previousGlyph.code)))) {
+      if (glyphs[0].position === PRE_M && !(previousGlyph && isWordCharacter(previousGlyph.code))) {
         glyphs[0].mask |= INIT
       }
     }
@@ -1209,7 +1214,9 @@ export default function indicShaperFactory() {
         const parent = glyph.attachedTo
         if (!parent) return
         glyph.attachedTo = null
-        const parentIndex = glyphs.indexOf(parent)
+        // Nearly always just before the glyph
+        let parentIndex = glyphs.lastIndexOf(parent, index)
+        if (parentIndex < 0) parentIndex = glyphs.indexOf(parent)
         resolve(parent, parentIndex)
         if (glyph.isCursive) {
           glyph.y += parent.y
@@ -1272,30 +1279,35 @@ export default function indicShaperFactory() {
     }
 
     return function shape(text) {
-      // Split the text where the script changes. Joiners, dandas, spaces, digits and punctuation belong to any script.
-      let result = []
+      // Split the text where the script changes. Joiners, dandas, Vedic accents, spaces, digits and punctuation belong to
+      // any script.
+      const runs = []
       let start = 0
       let scriptIndex = -1
       const finish = end => {
         const shaped = shapeScript(text.slice(start, end), Math.max(scriptIndex, 0))
         if (shaped) {
-          shaped.forEach(glyph => {
-            result.push({id: glyph.id, charIndex: glyph.charIndex + start, x: glyph.x, y: glyph.y, advance: glyph.advance})
+          runs.push({
+            start,
+            end,
+            glyphs: shaped.map(({id, code, charIndex, x, y, advance}) => (
+              {id, char: String.fromCharCode(code), charIndex: charIndex + start, x, y, advance}
+            ))
           })
         }
         start = end
-        return !!shaped
       }
       for (let i = 0; i < text.length; i++) {
         const code = text.charCodeAt(i)
-        const isCommon = code < 0x900 || code > 0xD7F || code === 0x964 || code === 0x965
+        const isCommon = code < 0x900 || code > 0xD7F || (code >= 0x951 && code <= 0x954) || code === 0x964 || code === 0x965
         const charScript = isCommon ? scriptIndex : (code - 0x900) >> 7
         if (charScript !== scriptIndex) {
-          if (scriptIndex > -1 && !finish(i)) return null
+          if (scriptIndex > -1) finish(i)
           scriptIndex = charScript
         }
       }
-      return finish(text.length) ? result : null
+      finish(text.length)
+      return runs
     }
   }
 
