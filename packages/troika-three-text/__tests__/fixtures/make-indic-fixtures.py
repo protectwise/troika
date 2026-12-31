@@ -6,6 +6,7 @@ Regenerates the fixtures for the Indic shaping tests. HarfBuzz provides the expe
 
 indic-synthetic.ttf      A made up font without outlines. It has one glyph per character of the nine scripts, and
                          features that replace glyphs so that each reordering rule shows up in the result.
+                         Devanagari also has a ligature and marks with anchors.
 kannada-subset.ttf       The glyphs of Noto Sans Kannada (SIL Open Font License 1.1) that the test words need.
 indic-shaping.json       [text, [[glyph id, x, y], ...], total advance] for each font, in font units.
 """
@@ -47,9 +48,12 @@ SYNTHETIC_TEXTS = {
     'Malayalam': 'കി കെ കൊ കോ കൌ മലയാളം സ്ത്രീ ക്രെ ഒാ',
 }
 
+# Marks on a base, on another mark, on each part of a ligature, and on a base with a vowel sign in between
+MARKED_TEXTS = 'कँ क॒ कँ॑ क्षँ क्ष॒ कि॒ क्किँ हिँ॑ ग॒णे॑'
+
 KANNADA_WORDS = (
     'ಕನ್ನಡ ಕರ್ನಾಟಕ ಸ್ತ್ರೀ ಕೋಟಿ ಬೆಂಗಳೂರು ಮೈಸೂರು ಭಾಷೆ ಹೆಮ್ಮೆ ಪ್ರಾರ್ಥನೆ ಸೂರ್ಯ ಕ್ಷೇತ್ರ ಜ್ಞಾನ ರಾಷ್ಟ್ರ ವಿದ್ಯಾರ್ಥಿ '
-    'ಲಕ್ಷ್ಮಿ ಕೈ ಕೃಷ್ಣ ದುಃಖ ಸಾಫ್ಟ್\u200cವೇರ್ ಅರ್\u200dಥ ೧೨೩'
+    'ಲಕ್ಷ್ಮಿ ಕೈ ಕೃಷ್ಣ ದುಃಖ ಸಾಫ್ಟ್\u200cವೇರ್ ಅರ್\u200dಥ ೧೨೩ ಅ॒ಗ್ನಿ ಮೀ॑ಳೇ ಫ಼ಾ'
 )
 
 # Spaces, digits and punctuation are shaped together with the text before them
@@ -60,8 +64,9 @@ def make_synthetic_font(path):
     characters = [0x20, 0x200C, 0x200D, 0x25CC] + list(range(0x900, 0xD80))
     names = {c: 'uni%04X' % c for c in characters}
     extra = ['%s.%s' % (names[c], suffix) for c in range(0x900, 0xD80) for suffix in ('half', 'below')]
+    ligature = 'kssa'
     rephs = ['reph.%s' % tag for _, tag, _, has_reph in SCRIPTS.values() if has_reph]
-    order = ['.notdef'] + [names[c] for c in characters] + extra + rephs
+    order = ['.notdef'] + [names[c] for c in characters] + extra + rephs + [ligature]
 
     features = ['languagesystem %s dflt;' % tag for _, tag, _, _ in SCRIPTS.values()]
     rphf, half, blwf = [], [], []
@@ -76,6 +81,23 @@ def make_synthetic_font(path):
             blwf.append('script %s; %s' % (tag, ' '.join('sub %s %s by %s.below;' % (virama, c, c) for c in consonants)))
     for name, rules in (('rphf', rphf), ('half', half), ('blwf', blwf)):
         features.append('feature %s { %s } %s;' % (name, '\n'.join(rules), name))
+    ka, ssa, virama = names[0x915], names[0x937], names[0x94D]
+    above, below = '[%s %s]' % (names[0x901], names[0x951]), names[0x952]
+    features.append('''
+        feature akhn { script dev2; sub %(ka)s %(virama)s %(ssa)s by %(ligature)s; } akhn;
+        markClass %(above)s <anchor 250 700> @ABOVE;
+        markClass %(below)s <anchor 260 -20> @BELOW;
+        table GDEF { GlyphClassDef [%(bases)s], [%(ligature)s], [@ABOVE @BELOW], ; } GDEF;
+        feature abvm {
+            script dev2;
+            pos base [%(bases)s] <anchor 230 690> mark @ABOVE <anchor 240 -30> mark @BELOW;
+            pos ligature %(ligature)s
+                <anchor 120 710> mark @ABOVE <anchor 130 -40> mark @BELOW
+                ligComponent <anchor 380 720> mark @ABOVE <anchor 390 -50> mark @BELOW;
+        } abvm;
+        feature mkmk { script dev2; pos mark @ABOVE <anchor 245 900> mark @ABOVE; } mkmk;
+    ''' % {'ka': ka, 'ssa': ssa, 'virama': virama, 'ligature': ligature, 'above': above, 'below': below,
+           'bases': ' '.join(names[c] for c in range(0x915, 0x93A))})
 
     font = FontBuilder(1000, isTTF=True)
     font.setupGlyphOrder(order)
@@ -125,6 +147,7 @@ if __name__ == '__main__':
     make_kannada_subset(sys.argv[1], kannada)
     expected = {
         'synthetic': {name: shape(synthetic, SYNTHETIC_TEXTS[name].split(' '), SCRIPTS[name][2]) for name in SCRIPTS},
+        'marks': shape(synthetic, MARKED_TEXTS.split(' '), 'Deva'),
         'kannada': shape(kannada, KANNADA_WORDS.split(' ') + KANNADA_PHRASES, 'Knda'),
     }
     lines = json.dumps(expected, ensure_ascii=True).replace('], ["', '],\n["')
