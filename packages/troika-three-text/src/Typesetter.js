@@ -578,7 +578,7 @@ export function createTypesetter(resolveFonts, bidi) {
               if (includeCaretPositions) {
                 const {charIndex, fontData} = glyphInfo
                 const caretLeft = glyphInfo.x + anchorXOffset
-                const caretRight = glyphInfo.x + glyphInfo.width + anchorXOffset
+                const caretRight = glyphInfo.x + glyphInfo.width + letterSpacing * fontData.fontSizeMult * fontData.unitsPerEm + anchorXOffset
                 caretPositions[charIndex * 4] = rtl ? caretRight : caretLeft //start edge x
                 caretPositions[charIndex * 4 + 1] = rtl ? caretLeft : caretRight //end edge x
                 caretPositions[charIndex * 4 + 2] = line.baseline + fontData.caretBottom + anchorYOffset //common bottom y
