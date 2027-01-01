@@ -23,6 +23,7 @@ const assign = Object.assign || function(/*target, ...sources*/) {
 const epoch = Date.now()
 const CONSTRUCTOR_CACHE = new WeakMap()
 const SHADER_UPGRADE_CACHE = new Map()
+const INTERNAL_BEFORE_COMPILE_HANDLERS = new WeakSet()
 
 // Material ids must be integers, but we can't access the increment from Three's `Material` module,
 // so let's choose a sufficiently large starting value that should theoretically never collide.
@@ -134,10 +135,13 @@ export function createDerivedMaterial(baseMaterial, options) {
     }
 
     // Users can still add their own handlers on top of ours
-    if (this[privateBeforeCompileProp]) {
-      this[privateBeforeCompileProp](shaderInfo)
+    const userHandler = this[privateBeforeCompileProp]
+    if (userHandler && !INTERNAL_BEFORE_COMPILE_HANDLERS.has(userHandler)) {
+      userHandler.call(this, shaderInfo)
     }
   }
+
+  INTERNAL_BEFORE_COMPILE_HANDLERS.add(onBeforeCompile)
 
   const DerivedMaterial = function DerivedMaterial() {
     return derive(options.chained ? baseMaterial : baseMaterial.clone())
